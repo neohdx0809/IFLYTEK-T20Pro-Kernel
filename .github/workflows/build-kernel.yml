@@ -67,7 +67,8 @@ jobs:
             lz4 \
             u-boot-tools \
             device-tree-compiler \
-            libelf-dev
+            libelf-dev \
+            kmod
 
       - name: 解析输入参数
         id: cfg
