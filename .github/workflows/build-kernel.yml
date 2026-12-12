@@ -61,6 +61,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             clang lld llvm \
+            binutils-aarch64-linux-gnu \
             libssl-dev \
             bc flex bison \
             cpio xz-utils \
