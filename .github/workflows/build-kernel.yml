@@ -1,0 +1,163 @@
+name: Build RK3588S Kernel & Boot Image
+
+# ============================================================================
+# IFLYTEK T20 Pro (RK3588S) Android 内核编译 + 打包 boot.img
+#
+# 产物（作为 workflow artifact 上传，推送 tag 时同步发布 Release）：
+#   - boot.img         FIT 镜像：Image.lz4 + DTB + resource.img，可直接刷入 boot 分区
+#   - resource.img     设备树 + logo 资源
+#   - Image / Image.lz4
+#   - <dtb>.dtb        目标设备树
+#   - modules.tar.gz   内核模块（解压到 /vendor/lib/modules）
+#
+# 编译要点（均已本地实测验证）：
+#   - 用 Clang(LLVM=1) 编译，与 Android 12 GKI 一致；本内核的 scripts/gcc-wrapper.py
+#     会把 GCC 的告警一律升级为错误，故不要用 GCC。
+#   - 禁用 Mali400/Mali450/Midgard：RK3588 用的是 Mali-G610（BIFROST/CSF），
+#     这些旧 GPU 驱动属于其它 SoC，且其 K&R 风格函数定义会触发 -Wstrict-prototypes 报错。
+#   - 追加 KCFLAGS=-Wno-strict-prototypes：兼容新版 Clang 对 C2x 旧式函数定义的严格检查
+#     （如 Broadcom bcmdhd 模块）。
+#   - 安装 cpio：CONFIG_IKHEADERS 模块（kernel/kheaders_data.tar.xz）需要。
+# ============================================================================
+
+on:
+  # 手动触发（在 Actions 页面点击 "Run workflow"）
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: '内核 defconfig 文件名（位于 arch/arm64/configs/）'
+        required: true
+        default: 'rockchip_defconfig'
+      dtb:
+        description: '设备树文件名（不含 .dts 后缀）'
+        required: true
+        default: 'rk3588s-tablet-ctg30-ssd-v11'
+      build_modules:
+        description: '是否构建并打包内核模块'
+        type: boolean
+        default: true
+
+  # 推送到分支或 tag 时自动构建（branches 与 tags 为“或”关系）
+  push:
+    branches: [ android_12_kernel_RK3588S ]
+    tags: [ 'v*' ]
+    paths-ignore:
+      - 'README.md'
+      - 'Documentation/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout 代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 安装编译工具链与打包依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld llvm \
+            libssl-dev \
+            bc flex bison \
+            cpio xz-utils \
+            lz4 \
+            u-boot-tools \
+            device-tree-compiler \
+            libelf-dev
+
+      - name: 解析输入参数
+        id: cfg
+        run: |
+          DEFCONFIG="${{ inputs.defconfig || 'rockchip_defconfig' }}"
+          DTB="${{ inputs.dtb || 'rk3588s-tablet-ctg30-ssd-v11' }}"
+          echo "DEFCONFIG=${DEFCONFIG}" >> "$GITHUB_ENV"
+          echo "DTB=${DTB}" >> "$GITHUB_ENV"
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+          echo "::notice::DEFCONFIG=${DEFCONFIG}  DTB=${DTB}"
+
+      - name: 将目标 DTB 加入构建列表（若缺失）
+        run: |
+          DTSMK=arch/arm64/boot/dts/rockchip/Makefile
+          if grep -q "${DTB}.dtb" "${DTSMK}"; then
+            echo "${DTB}.dtb 已在 Makefile 中，跳过。"
+          else
+            # 在 v10 条目之后插入目标 dtb（当前仓库存在该锚点条目）
+            sed -i "/rk3588s-tablet-ctg30-ssd-v10.dtb/a dtb-\$(CONFIG_ARCH_ROCKCHIP) += ${DTB}.dtb" "${DTSMK}"
+            echo "已插入 ${DTB}.dtb 到 Makefile。"
+          fi
+          grep -n "${DTB}.dtb" "${DTSMK}"
+
+      - name: 生成内核配置
+        run: |
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
+          # 禁用旧版 Mali GPU 驱动（RK3588 用 Mali-G610/BIFROST）
+          scripts/config --disable MALI400 --disable MALI450 --disable MALI_MIDGARD
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: 编译内核 Image
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+                 KCFLAGS="-Wno-strict-prototypes" Image -j"${JOBS}"
+
+      - name: 生成 Image.lz4
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+                 KCFLAGS="-Wno-strict-prototypes" Image.lz4 -j"${JOBS}"
+
+      - name: 编译全部设备树
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+                 KCFLAGS="-Wno-strict-prototypes" dtbs -j"${JOBS}"
+
+      - name: 编译内核模块
+        if: ${{ inputs.build_modules != 'false' }}
+        run: |
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               KCFLAGS="-Wno-strict-prototypes" modules -j"${JOBS}"
+          make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
+               INSTALL_MOD_PATH=mods modules_install
+          echo "模块构建完成，输出目录 mods/"
+
+      - name: 打包 boot.img（FIT 镜像）
+        run: |
+          gcc -o scripts/resource_tool scripts/resource_tool.c
+          BOOT_ITS=boot.its scripts/mkimg --dtb "${DTB}.dtb"
+          echo "=== 产物 ==="
+          ls -la boot.img resource.img
+
+      - name: 汇总产物
+        run: |
+          mkdir -p out
+          cp -v boot.img out/
+          cp -v resource.img out/
+          cp -v arch/arm64/boot/Image out/
+          cp -v arch/arm64/boot/Image.lz4 out/
+          cp -v arch/arm64/boot/dts/rockchip/"${DTB}.dtb" out/
+          if [ -d mods ]; then
+            tar czf out/modules.tar.gz -C mods .
+          fi
+          echo "=== 校验和 ==="
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-rk3588s-${{ env.DTB }}
+          path: out/
+          retention-days: 30
+
+      - name: 发布 Release（仅推送 tag 时）
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/boot.img
+            out/resource.img
+            out/Image
+            out/Image.lz4
+            out/*.dtb
+            out/modules.tar.gz
+            out/SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
