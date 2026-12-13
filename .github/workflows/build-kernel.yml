@@ -105,16 +105,13 @@ jobs:
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: 编译内核 Image
-        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 Image -j"${JOBS}"
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- Image -j"${JOBS}"
 
       - name: 生成 Image.lz4
-        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 Image.lz4 -j"${JOBS}"
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- Image.lz4 -j"${JOBS}"
 
       - name: 编译全部设备树
-        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 dtbs -j"${JOBS}"
+        run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- dtbs -j"${JOBS}"
 
       - name: 编译内核模块
         if: ${{ inputs.build_modules != 'false' }}
