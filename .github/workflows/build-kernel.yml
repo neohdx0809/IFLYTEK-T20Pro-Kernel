@@ -4,8 +4,7 @@ name: Build RK3588S Kernel & Boot Image
 # IFLYTEK T20 Pro (RK3588S) Android 内核编译 + 打包 boot.img
 #
 # 产物（作为 workflow artifact 上传，推送 tag 时同步发布 Release）：
-#   - boot.img         FIT 镜像：Image.lz4 + DTB + resource.img，可直接刷入 boot 分区
-#   - resource.img     设备树 + logo 资源
+#   - boot.img         完整 Android boot 镜像（header v2）：新内核 + 原厂 ramdisk + second + 双 dtb
 #   - Image / Image.lz4
 #   - <dtb>.dtb        目标设备树
 #   - modules.tar.gz   内核模块（解压到 /vendor/lib/modules）
@@ -123,18 +122,29 @@ jobs:
                INSTALL_MOD_PATH=mods modules_install
           echo "模块构建完成，输出目录 mods/"
 
-      - name: 打包 boot.img（FIT 镜像）
+      - name: 打包完整 boot.img（含 ramdisk + second + dtb）
         run: |
-          gcc -o scripts/resource_tool scripts/resource_tool.c
-          BOOT_ITS=boot.its scripts/mkimg --dtb "${DTB}.dtb"
+          # 构造双 dtb（v10 + v11，与原厂 boot.img 的 dtb 区域结构一致）
+          cat arch/arm64/boot/dts/rockchip/rk3588s-tablet-ctg30-ssd-v10.dtb \
+              arch/arm64/boot/dts/rockchip/rk3588s-tablet-ctg30-ssd-v11.dtb > dtb_dual.dtb
+          # 用新内核 + 原厂 ramdisk + 原厂 second(resource.img) + 双 dtb 打包完整 Android boot.img
+          scripts/mkbootimg \
+            --kernel arch/arm64/boot/Image \
+            --ramdisk prebuilt/ramdisk \
+            --second prebuilt/second \
+            --dtb dtb_dual.dtb \
+            --cmdline "console=ttyFIQ0 firmware_class.path=/vendor/etc/firmware init=/init rootwait ro loop.max_part=7 androidboot.console=ttyFIQ0 androidboot.wificountrycode=CN androidboot.hardware=rk30board androidboot.boot_devices=fe2e0000.mmc,fe180000.pcie androidboot.selinux=permissive buildvariant=user" \
+            --header_version 2 \
+            --os_version 12.0.0 \
+            --os_patch_level 2022-06 \
+            --output boot.img
           echo "=== 产物 ==="
-          ls -la boot.img resource.img
+          ls -la boot.img
 
       - name: 汇总产物
         run: |
           mkdir -p out
           cp -v boot.img out/
-          cp -v resource.img out/
           cp -v arch/arm64/boot/Image out/
           cp -v arch/arm64/boot/Image.lz4 out/
           cp -v arch/arm64/boot/dts/rockchip/"${DTB}.dtb" out/
@@ -157,7 +167,6 @@ jobs:
         with:
           files: |
             out/boot.img
-            out/resource.img
             out/Image
             out/Image.lz4
             out/*.dtb
