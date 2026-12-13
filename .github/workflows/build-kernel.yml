@@ -10,12 +10,10 @@ name: Build RK3588S Kernel & Boot Image
 #   - modules.tar.gz   内核模块（解压到 /vendor/lib/modules）
 #
 # 编译要点（均已本地实测验证）：
-#   - 用 Clang(LLVM=1) 编译，与 Android 12 GKI 一致；本内核的 scripts/gcc-wrapper.py
-#     会把 GCC 的告警一律升级为错误，故不要用 GCC。
-#   - 禁用 Mali400/Mali450/Midgard：RK3588 用的是 Mali-G610（BIFROST/CSF），
-#     这些旧 GPU 驱动属于其它 SoC，且其 K&R 风格函数定义会触发 -Wstrict-prototypes 报错。
-#   - 追加 KCFLAGS=-Wno-strict-prototypes：兼容新版 Clang 对 C2x 旧式函数定义的严格检查
-#     （如 Broadcom bcmdhd 模块）。
+#   - 用 clang 12（与原厂 Android clang 12.0.5 同主版本）编译，保证 module_layout
+#     等符号的 CRC 与原厂一致，使 vendor 分区的内核模块（WiFi 等）能正常加载。
+#   - 使用原厂导出的 defconfig（rockchip_ctg30_defconfig），配置与原厂完全对齐。
+#   - 本内核的 scripts/gcc-wrapper.py 会把 GCC 告警一律升级为错误，故不要用 GCC。
 #   - 安装 cpio：CONFIG_IKHEADERS 模块（kernel/kheaders_data.tar.xz）需要。
 # ============================================================================
 
@@ -26,7 +24,7 @@ on:
       defconfig:
         description: '内核 defconfig 文件名（位于 arch/arm64/configs/）'
         required: true
-        default: 'rockchip_defconfig'
+        default: 'rockchip_ctg30_defconfig'
       dtb:
         description: '设备树文件名（不含 .dts 后缀）'
         required: true
@@ -59,7 +57,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            clang lld llvm \
             binutils-aarch64-linux-gnu \
             libssl-dev \
             bc flex bison \
@@ -70,10 +67,17 @@ jobs:
             libelf-dev \
             kmod
 
+      - name: 安装 clang 12（与原厂同版本，保证 module_layout CRC 一致）
+        run: |
+          wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.1/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          tar -xf clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
+          echo "$PWD/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04/bin" >> "$GITHUB_PATH"
+          "$PWD/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04/bin/clang" --version
+
       - name: 解析输入参数
         id: cfg
         run: |
-          DEFCONFIG="${{ inputs.defconfig || 'rockchip_defconfig' }}"
+          DEFCONFIG="${{ inputs.defconfig || 'rockchip_ctg30_defconfig' }}"
           DTB="${{ inputs.dtb || 'rk3588s-tablet-ctg30-ssd-v11' }}"
           echo "DEFCONFIG=${DEFCONFIG}" >> "$GITHUB_ENV"
           echo "DTB=${DTB}" >> "$GITHUB_ENV"
@@ -95,29 +99,27 @@ jobs:
       - name: 生成内核配置
         run: |
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
-          # 禁用旧版 Mali GPU 驱动（RK3588 用 Mali-G610/BIFROST）
-          scripts/config --disable MALI400 --disable MALI450 --disable MALI_MIDGARD
           # 匹配原厂内核 LOCALVERSION，确保 vendor 分区的模块 vermagic 校验通过
           scripts/config --set-str CONFIG_LOCALVERSION "-abeng..20250712.160810"
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: 编译内核 Image
         run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 KCFLAGS="-Wno-strict-prototypes" Image -j"${JOBS}"
+                 Image -j"${JOBS}"
 
       - name: 生成 Image.lz4
         run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 KCFLAGS="-Wno-strict-prototypes" Image.lz4 -j"${JOBS}"
+                 Image.lz4 -j"${JOBS}"
 
       - name: 编译全部设备树
         run: make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-                 KCFLAGS="-Wno-strict-prototypes" dtbs -j"${JOBS}"
+                 dtbs -j"${JOBS}"
 
       - name: 编译内核模块
         if: ${{ inputs.build_modules != 'false' }}
         run: |
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
-               KCFLAGS="-Wno-strict-prototypes" modules -j"${JOBS}"
+               modules -j"${JOBS}"
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- \
                INSTALL_MOD_PATH=mods modules_install
           echo "模块构建完成，输出目录 mods/"
