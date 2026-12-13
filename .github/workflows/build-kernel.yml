@@ -98,6 +98,8 @@ jobs:
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
           # 禁用旧版 Mali GPU 驱动（RK3588 用 Mali-G610/BIFROST）
           scripts/config --disable MALI400 --disable MALI450 --disable MALI_MIDGARD
+          # 匹配原厂内核 LOCALVERSION，确保 vendor 分区的模块 vermagic 校验通过
+          scripts/config --set-str CONFIG_LOCALVERSION "-abeng..20250712.160810"
           make ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: 编译内核 Image

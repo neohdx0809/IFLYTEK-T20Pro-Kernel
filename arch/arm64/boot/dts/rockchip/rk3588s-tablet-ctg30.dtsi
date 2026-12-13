@@ -615,7 +615,6 @@
 
 		/** charger ic, same as charger-manager */
 		cm-chargers = "sgm4154x-charger";
-		cm-charge-pump = "sc8551-standalone";
 	};
 
 	sc89890: sc89890@6a {
