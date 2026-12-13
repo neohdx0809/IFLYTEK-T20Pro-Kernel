@@ -71,8 +71,9 @@ jobs:
         run: |
           wget -q https://github.com/llvm/llvm-project/releases/download/llvmorg-12.0.1/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
           tar -xf clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04.tar.xz
-          echo "$PWD/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04/bin" >> "$GITHUB_PATH"
-          "$PWD/clang+llvm-12.0.1-x86_64-linux-gnu-ubuntu-16.04/bin/clang" --version
+          CLANG_BIN="$(ls -d clang+llvm-12.0.1*/bin)"
+          echo "$PWD/$CLANG_BIN" >> "$GITHUB_PATH"
+          "$PWD/$CLANG_BIN/clang" --version
 
       - name: 解析输入参数
         id: cfg
